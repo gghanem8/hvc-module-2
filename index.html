@@ -1166,11 +1166,17 @@ function postToParent(msg){
 function postHeight(){
   try{
     const b = document.body;
-    const h = Math.max(
-      b ? b.scrollHeight : 0,
-      b ? b.offsetHeight : 0,
-      document.documentElement ? document.documentElement.scrollHeight : 0
-    );
+    if (!b) return;
+    /* documentElement.scrollHeight is deliberately NOT part of this measurement.
+       Inside a fixed-height iframe the root element is at least as tall as the
+       frame's own viewport, so feeding it back to the parent is a ratchet: the
+       frame can grow but can never shrink again. That is what left roughly a
+       thousand pixels of dead space under the cost summary once the feedback
+       rendered and then collapsed. The body's own scroll height is the content,
+       and it shrinks when the content does. */
+    const cs = getComputedStyle(b);
+    const margins = (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    const h = Math.max(b.scrollHeight, b.offsetHeight) + margins;
     // A few pixels of slack: a frame sized to the exact content height still shows
     // a scrollbar once a sub-pixel rounds the wrong way.
     postToParent({ kind: "case5_medrec_height", height: h + 8 });
