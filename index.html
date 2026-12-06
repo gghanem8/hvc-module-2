@@ -505,6 +505,8 @@ textarea{min-height:96px;resize:vertical}
 /* ---------- utility & chrome ---------- */
 .hidden{display:none}
 .tab.locked{opacity:.45;cursor:not-allowed}
+.linklike{background:none;border:0;padding:0;font:inherit;color:var(--accent);text-decoration:underline;cursor:pointer}
+.linklike:hover{color:var(--accent-dark);background:none}
 .tab.locked:hover{background:var(--panel)}
 
 .global-footer{
@@ -695,6 +697,12 @@ textarea{min-height:96px;resize:vertical}
         <button type="button" class="tab" id="case5Skip">Skip this case and continue</button>
       </div>
     </div>
+    <!-- Case 5 is the only section whose completion depends on an embedded
+         document, and with progression gating a learner who cannot submit it has
+         no way forward. This stays available even when the case loaded fine. -->
+    <p class="small muted" id="case5SkipRow" style="margin-top:14px;">
+      Having trouble? <button type="button" class="linklike" id="case5SkipBottom">Skip this case and continue</button>
+    </p>
   </div>
 
   <div id="pretestSection" class="hidden survey-card">
@@ -2840,7 +2848,9 @@ function logMedRecSubmission(medPayload){
   postToBackend(payload);
 }
 
-function logCase5Skipped(){
+/* `reason` separates a case that would not load from a learner who chose to move
+   on. Both end up skipped, but only one of them is a bug to chase. */
+function logCase5Skipped(reason){
   if (MODULE_MODE !== "teaching") return;
   const payload = Object.assign({
     eventId: newEventId("case5_skipped", 5),
@@ -2852,7 +2862,7 @@ function logCase5Skipped(){
     trainingLevel: getResolvedTrainingLevel(PARTICIPANT_INFO),
     caseId: 5,
     caseTitle: "Case 5 \u2013 Medication reconciliation",
-    reason: "iframe_failed_to_load",
+    reason: reason || "iframe_failed_to_load",
     eventAt: nowIso()
   }, surveyFlatFields(), getContextMeta());
   CASE_LOG.push(payload);
@@ -4762,9 +4772,17 @@ function setOrderEntryVisible(visible){
   setDisp(selBox, show);
 }
 
+/* Once the case is submitted there is a Continue button, so the escape would
+   only invite a learner to discard work they have already done. */
+function updateCase5SkipRow(){
+  const row = document.getElementById("case5SkipRow");
+  if (row) row.classList.toggle("hidden", !!CASE5_SUBMITTED);
+}
+
 function setCase5Visible(visible){
   const show = !!visible;
   if (!case5WrapEl) return;
+  updateCase5SkipRow();
   case5WrapEl.classList.toggle("hidden", !show);
   case5WrapEl.style.display = show ? "block" : "none";
   if (show){
@@ -4821,9 +4839,10 @@ window.addEventListener("message", (evt)=>{
   }
   if (data.kind === "case5_medrec_submission"){
     CASE5_SUBMITTED = true;
+    updateCase5SkipRow();
     markCaseCompleted(5);
     CASE5_LAST_PAYLOAD = data.payload || null;
-    setCase5Status("Submission received. You can now finish the module.", "good");
+    setCase5Status("Submission received. You can now continue to the next section.", "good");
     // Log to the same analytics pipeline as Cases 1–4
     logMedRecSubmission(CASE5_LAST_PAYLOAD);
     if (continueBtnEl){
@@ -5603,13 +5622,13 @@ function setActiveCase(caseId){
     setDxUiVisible(false);
     setCase5Visible(true);
     if (CASE5_SUBMITTED){
-      setCase5Status("Submission already received for this case. You can continue to the post-test, or adjust and re-submit within Case 5 if desired.", "good");
+      setCase5Status("Submission already received for this case. You can continue to the next section, or adjust and re-submit within Case 5 if desired.", "good");
       if (continueBtnEl){
         continueBtnEl.classList.remove("hidden");
         continueBtnEl.textContent = "Next Section";
       }
     } else {
-      setCase5Status("Complete the medication reconciliation. After you submit inside Case 5, the post-test button will appear.", "muted");
+      setCase5Status("Complete the medication reconciliation. After you submit inside Case 5, the continue button will appear.", "muted");
     }
     return;
   }
@@ -6492,6 +6511,16 @@ if (resumeRestartEl) resumeRestartEl.addEventListener("click", ()=>{
 const case5RetryEl = document.getElementById("case5Retry");
 const case5SkipEl  = document.getElementById("case5Skip");
 if (case5RetryEl) case5RetryEl.addEventListener("click", reloadCase5);
+const case5SkipBottomEl = document.getElementById("case5SkipBottom");
+if (case5SkipBottomEl) case5SkipBottomEl.addEventListener("click", ()=>{
+  if (CASE5_SUBMITTED) return;
+  // Deliberate, not a stray click: this discards a whole case.
+  if (!confirm("Skip the medication reconciliation case?\n\nUse this only if the case will not work for you. It will be recorded as skipped and you will move on to Case 6.")) return;
+  markCaseCompleted(5);
+  logCase5Skipped("learner_skipped");
+  goToCase(6);
+});
+
 if (case5SkipEl) case5SkipEl.addEventListener("click", ()=>{
   // Never trap a student in a broken case in a required module. Mark it skipped
   // rather than completed, so the data says what actually happened.
