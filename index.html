@@ -343,6 +343,12 @@ button.primary:active{transform:translateY(1px)}
 .cert-disclosure p:last-child{margin-bottom:0}
 .cert-form{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-top:10px}
 .cert-form .primary{margin-top:0}
+.cert-form input.is-locked{background:var(--panel,#f1f3f5);color:var(--muted);cursor:not-allowed;opacity:1}
+.cert-confirm{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-top:12px}
+.cert-confirm-name{font-size:1.15rem;font-weight:700;color:var(--heading);margin:0 0 10px;word-break:break-word}
+.cert-confirm-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.cert-confirm-row .primary{margin-top:0}
+.cert-locked{color:var(--muted);margin-top:10px}
 .cert-form input{flex:1 1 240px;min-width:0;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--heading);font-size:.95rem}
 /* Printing: the certificate is copied into #certPrintRoot, a direct child of
    <body>, and every other top-level element is hidden. Hiding by display (not
@@ -498,6 +504,8 @@ textarea{min-height:96px;resize:vertical}
 
 /* ---------- utility & chrome ---------- */
 .hidden{display:none}
+.tab.locked{opacity:.45;cursor:not-allowed}
+.tab.locked:hover{background:var(--panel)}
 
 .global-footer{
   position:fixed;left:0;right:0;bottom:0;
@@ -664,6 +672,9 @@ textarea{min-height:96px;resize:vertical}
       <button class="tab tab-sub" id="tab9" type="button" role="tab" aria-selected="false" tabindex="-1">6d &middot; Hospital Day 3</button>
     </span>
     <button class="tab" id="tab10" type="button" role="tab" aria-selected="false" tabindex="-1">Post-test</button>
+  </div>
+  <div class="small muted hidden" id="gateHint" style="margin:-6px 0 14px;">
+    Sections unlock as you finish them. You can go back to anything you have already completed.
   </div>
 
   <h2 id="caseTitle"></h2>
@@ -1698,14 +1709,19 @@ const ANALYTICS_ENDPOINT = "/api/collect";
 
    Usernames are matched case-insensitively and trimmed; passwords are matched
    exactly, after trimming surrounding whitespace. */
+/* `ungated: true` lets an account move freely between sections. It exists for
+   faculty content review, where a reviewer is asked to look at one case in their
+   specialty and should not have to work through the whole module to reach it.
+   Every account ships gated; flip one flag to re-open reviewer access. */
 const SITE_ACCOUNTS = [
-  { username:"ttr2026",  password:"highvalue",         label:"TTR 2026" },
-  { username:"hvc2026",  password:"value-over-volume", label:"General" },
-  { username:"HVC",      password:"highvalue",         label:"HVC" }
+  { username:"ttr2026",  password:"highvalue",         label:"TTR 2026", ungated:false },
+  { username:"hvc2026",  password:"value-over-volume", label:"General",  ungated:false },
+  { username:"HVC",      password:"highvalue",         label:"HVC",      ungated:false }
 ];
 
 let SITE_ACCOUNT = "";        // username actually used at launch
 let SITE_ACCOUNT_LABEL = "";
+let SITE_ACCOUNT_UNGATED = false;   // set from the account record at launch
 
 function matchSiteAccount(username, password){
   const u = String(username || "").trim().toLowerCase();
@@ -3117,19 +3133,19 @@ highValueReasons: new Map([
   ["ECHO","Intermediate – May be obtained later in hospitalization; not required in initial ED evaluation without signs of heart failure."],
   ["DVT_US","Intermediate – May be helpful if DVT suspected; not necessary if proceeding directly to CTA."],
   ["PTT","Intermediate – Coagulation studies may be obtained if anticoagulation is planned; not diagnostic for PE."],
-  ["PT_INR","Intermediate – Helpful before anticoagulation but not diagnostic for PE."]
+  ["PT_INR","Intermediate – Helpful before anticoagulation but not diagnostic for PE."],
+  ["PDF_4720655","Intermediate – A blood gas cannot diagnose PE. It can, however, help determine if this tachypneic patient is compensating or tiring. A pCO₂ that is normal or rising in someone breathing 24 times a minute can be a warning sign of worsening respiratory compromise."]
 ]),
 lowValueReasons: new Map([
   ["PDF_4631250","Low Value – While CT imaging of the chest is required for this patient, this modality of testing would not be able to diagnose a pulmonary embolism. A CT scan with contrast in the arterial system would be required."],
   ["PDF_4631270","Low Value – While CT imaging of the chest is required for this patient, this modality of testing would not be able to diagnose a pulmonary embolism. A CT scan with contrast in the arterial system would be required."],
   ["PDF_4630297","Low Value – While CT imaging of the chest is required for this patient, this modality of testing would not be able to diagnose a pulmonary embolism. A CT scan with contrast in the arterial system would be required."],
   ["COVID_PCR","Low Value – While viral illness could cause tachycardia and hypoxia, the patient's constellation of symptoms is more concerning for an alternative cause. We would expect someone with COVID to have fever or chills, cough, and often a sore throat."],
-  ["PDF_4720655","Low Value – Blood gas analysis (arterial or venous) does not have sufficient diagnostic value to confirm or exclude PE and would have low utility in this case."],
   ["NO_TESTING","Low Value – Patient has concerning features; diagnostic evaluation is indicated."]
 ]),
     lowValueNamePatterns: [
       { re: /\bCT\s+Chest\b/i, reason: "Low Value – While CT imaging of the chest is required for this patient, this modality of testing would not be able to diagnose a pulmonary embolism. A CT scan with contrast in the arterial system would be required." },
-      { re: /Blood\s+Gas|ABG|Arterial\s+Blood\s+Gas|Venous\s+Ph\s+Blood\s+Gas/i, reason: "Low Value – Blood gas analysis (arterial or venous) does not have sufficient diagnostic value to confirm or exclude PE and would have low utility in this case." }
+      { re: /Arterial\s+Blood\s+Gas|\bABG\b/i, reason: "Low Value – A blood gas cannot confirm or exclude PE. An arterial sample adds the pain and the risk of an arterial puncture without answering anything a venous sample could not: pH, pCO\u2082 and bicarbonate are reliable on a VBG, and the arterial pO\u2082 only restates what the pulse oximeter has already shown." }
     ],
     missedSeverity: "error",
     missedReasons: new Map([
@@ -4390,9 +4406,19 @@ function certRandomPayload(n){
    re-printing gives the same code -- and so a learner who mints certificates
    for several names leaves every one of them sharing the same payload, which
    is visible at a glance in the validator. */
+/* The serial is kept in this browser. Reprinting gives the same code, and a
+   learner who reloads and issues a second certificate under a different name
+   produces a code carrying the SAME serial -- which the verifier flags as a
+   duplicate. Only the random serial is stored; the name is not, here or
+   anywhere else. */
+const LS_CERT_SERIAL = "hvc_cert_serial_v1";
 let CERT_PAYLOAD = null;
 function certPayload(){
-  if (!CERT_PAYLOAD) CERT_PAYLOAD = certRandomPayload(8);
+  if (!CERT_PAYLOAD){
+    const saved = lsGet(LS_CERT_SERIAL);
+    CERT_PAYLOAD = (saved && /^[A-Z2-9]{8}$/.test(saved)) ? saved : certRandomPayload(8);
+    lsSet(LS_CERT_SERIAL, CERT_PAYLOAD);
+  }
   return CERT_PAYLOAD;
 }
 /* HVC-XXXX-XXXX-CC : 8 random characters, then 2 check characters over the
@@ -4439,6 +4465,20 @@ function certPromptHtml(){
         '<button type="button" class="primary" id="certGenBtn">Generate certificate</button>' +
       '</div>' +
       '<p class="small" id="certError" style="color:var(--no);display:none;">Enter your name first.</p>' +
+      /* One confirmation between typing and issuing. The name cannot be changed
+         afterwards, so a learner gets one chance to catch a typo rather than
+         being locked out of their own name by a slip. */
+      '<div class="cert-confirm small" id="certConfirm" style="display:none;">' +
+        '<p style="margin:0 0 4px;">This name will be printed on your certificate and ' +
+          '<strong>cannot be changed afterwards</strong>:</p>' +
+        '<p class="cert-confirm-name" id="certConfirmName"></p>' +
+        '<div class="cert-confirm-row">' +
+          '<button type="button" class="primary" id="certConfirmBtn">Confirm and issue</button>' +
+          '<button type="button" class="tab" id="certEditBtn">Edit name</button>' +
+        '</div>' +
+      '</div>' +
+      '<p class="small cert-locked" id="certLocked" style="display:none;">' +
+        'Your certificate has been issued. The name is locked and cannot be changed.</p>' +
     '</div>' +
     '<div id="certificate" class="hidden"></div>' +
     '<div class="no-print" id="certActions" style="display:none;margin-top:12px;">' +
@@ -4529,23 +4569,62 @@ function certRender(rawName){
 
 /* Called after the completion screen is written, since its markup is replaced
    wholesale by innerHTML. */
+let CERT_ISSUED = false;
+
 function certBind(){
-  const input = document.getElementById("certNameInput");
-  const gen = document.getElementById("certGenBtn");
-  const err = document.getElementById("certError");
-  const print = document.getElementById("certPrintBtn");
+  const input   = document.getElementById("certNameInput");
+  const gen     = document.getElementById("certGenBtn");
+  const err     = document.getElementById("certError");
+  const print   = document.getElementById("certPrintBtn");
+  const confirmBox  = document.getElementById("certConfirm");
+  const confirmName = document.getElementById("certConfirmName");
+  const confirmBtn  = document.getElementById("certConfirmBtn");
+  const editBtn     = document.getElementById("certEditBtn");
+  const locked      = document.getElementById("certLocked");
+
+  const typed = ()=> String(input ? input.value : "").replace(/\s+/g, " ").trim();
+  const setConfirmVisible = (show)=>{
+    if (confirmBox) confirmBox.style.display = show ? "" : "none";
+    if (gen) gen.style.display = show ? "none" : "";
+    if (input) input.readOnly = show;
+  };
+
+  /* Step 1: ask them to confirm the name. */
   function go(){
-    const v = input ? input.value : "";
-    if (!String(v).replace(/\s+/g, " ").trim()){
+    if (CERT_ISSUED) return;
+    const v = typed();
+    if (!v){
       if (err) err.style.display = "";
       if (input) input.focus();
       return;
     }
     if (err) err.style.display = "none";
-    certRender(v);
+    if (confirmName) confirmName.textContent = v;
+    setConfirmVisible(true);
   }
+
+  /* Step 2: issue it, and lock the name for good. */
+  function issue(){
+    if (CERT_ISSUED) return;
+    const v = typed();
+    if (!v){ setConfirmVisible(false); return; }
+    CERT_ISSUED = true;
+    certRender(v);
+    setConfirmVisible(false);
+    if (input){ input.readOnly = true; input.disabled = true; input.classList.add("is-locked"); }
+    if (gen){ gen.disabled = true; gen.style.display = "none"; }
+    if (locked) locked.style.display = "";
+  }
+
   if (gen) gen.addEventListener("click", go);
-  if (input) input.addEventListener("keydown", (e)=>{ if (e.key === "Enter"){ e.preventDefault(); go(); } });
+  if (confirmBtn) confirmBtn.addEventListener("click", issue);
+  if (editBtn) editBtn.addEventListener("click", ()=>{
+    setConfirmVisible(false);
+    if (input){ input.focus(); input.select(); }
+  });
+  if (input) input.addEventListener("keydown", (e)=>{
+    if (e.key === "Enter"){ e.preventDefault(); if (!CERT_ISSUED) go(); }
+  });
   if (print) print.addEventListener("click", ()=>{
     const src = document.getElementById("certificate");
     if (!src) return;
@@ -4579,6 +4658,9 @@ function resetCaseCompletion(){
 
 // Case 6 shows as one tab until the learner is inside it, then expands to 6a-6d.
 function updateCase6Group(){
+  // The group tab and its sub-tabs swap visibility, so whichever is on screen
+  // needs its lock state refreshed with it.
+  setTimeout(syncTabLocks, 0);
   const group = document.getElementById("tab6group");
   const sub = document.getElementById("case6Tabs");
   if (!group || !sub) return;
@@ -4595,6 +4677,7 @@ function markCaseCompleted(caseId){
     const tab = document.getElementById("tab" + String(caseId));
     if (tab) tab.classList.add("completed");
     updateCase6Group();
+    syncTabLocks();
   }catch(e){}
   saveState();
 }
@@ -5006,19 +5089,6 @@ function gradeOrder(orderId){
     return { cls:"neutral", tag:"Practice order", reason:"This is the tutorial, so nothing here is scored. In the real cases this box tells you whether the order was high-value, intermediate or low-value, and why." };
   }
 
-  if (ACTIVE_CASE === 1 && orderId === "NO_TESTING"){
-    let lr = (cfg.lowValueReasons && cfg.lowValueReasons.has(orderId)) ? cfg.lowValueReasons.get(orderId) : null;
-    // Optional name-based low-value rules (useful when catalog IDs differ)
-    if (!lr && cfg.lowValueNamePatterns) {
-      const name = (getOrderById(orderId)?.name || "");
-      for (const rule of cfg.lowValueNamePatterns) {
-        if (rule.re.test(name)) { lr = rule.reason; break; }
-      }
-    }
-    if (!lr) lr = fallbackReasonFor(orderId);
-    return { cls:"bad", tag:"❌ Low-value", reason: lr };
-  }
-
   if (cfg.highValueIds && cfg.highValueIds.has(orderId)){
     const r = (cfg.highValueReasons && cfg.highValueReasons.has(orderId)) ? cfg.highValueReasons.get(orderId) : "High-value for this presentation.";
     return { cls:"good", tag:"✅ High-value", reason: r };
@@ -5031,6 +5101,25 @@ function gradeOrder(orderId){
   if (cfg.lowValueReasons && cfg.lowValueReasons.has(orderId)){
     return { cls:"bad", tag:"\u274c Low-value", reason: cfg.lowValueReasons.get(orderId) };
   }
+
+  /* Name-based low-value rules, for orders whose catalog id varies and for
+     families one rule can cover at once (every CT chest variant, any
+     respiratory viral panel).
+
+     These used to live inside a branch guarded by
+     `ACTIVE_CASE === 1 && orderId === "NO_TESTING"`, which no ordinary order can
+     ever satisfy, so they never ran: a learner who ordered a respiratory pathogen
+     panel in Case 3 got the generic fallback instead of the explanation the case
+     had written for them. High-value, intermediate and the explicit low-value map
+     are all matched first, so an order a case names by id never reaches a
+     pattern. */
+  if (cfg.lowValueNamePatterns){
+    const name = (getOrderById(orderId)?.name || "");
+    for (const rule of cfg.lowValueNamePatterns){
+      if (rule.re.test(name)) return { cls:"bad", tag:"\u274c Low-value", reason: rule.reason };
+    }
+  }
+
   // Not named by this case. Say what the module actually knows instead of
   // asserting a pre-test probability it has no basis for.
   return { cls:"bad", tag:"\u274c Low-value", reason: fallbackReasonFor(orderId), isFallback: true };
@@ -5451,6 +5540,7 @@ function setActiveCase(caseId){
   selectedIds.clear();
   searchEl.value = "";
   CASE_DIRTY = false;
+  setTimeout(syncTabLocks, 0);
 
   document.querySelectorAll('button[id^="tab"]').forEach(b=>{
     b.classList.remove("active");
@@ -5921,6 +6011,9 @@ orderFormEl.addEventListener("submit", (e)=>{
    student has work in progress that has not been submitted. */
 function goToCase(caseId){
   if (caseId === ACTIVE_CASE) return;
+  // Defence in depth: the tab is already disabled, but keyboard navigation and
+  // any future caller route through here too.
+  if (!caseUnlocked(caseId)) return;
   if (CASE_DIRTY && !confirm("Leave this case? The orders and answers you have selected here will be cleared.")) return;
   setActiveCase(caseId);
   saveState();
@@ -5929,11 +6022,62 @@ function goToCase(caseId){
 /* Arrow-key navigation, which a role="tablist" implies and this one did not have. */
 const TAB_ORDER = ["tab0","tab11","tab1","tab2","tab3","tab4","tab5","tab6group","tab6","tab7","tab8","tab9","tab10"];
 const TAB_CASE  = { tab0:0, tab11:11, tab1:1, tab2:2, tab3:3, tab4:4, tab5:5, tab6group:6, tab6:6, tab7:7, tab8:8, tab9:9, tab10:10 };
+
+/* =========================
+   Progression gating
+
+   A learner may revisit anything they have already finished and may enter the
+   first thing they have not. Everything past that is closed, so the post-test
+   and the certificate cannot be reached by clicking straight to the last tab.
+
+   Completion is whatever `markCaseCompleted` recorded, which includes a Case 5
+   that was skipped because the embedded case would not load -- a learner must
+   never be trapped by a broken iframe in a required module.
+   ========================= */
+const GATED_ORDER = [0, 11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+function gatingActive(){
+  return MODULE_MODE === "teaching" && !SITE_ACCOUNT_UNGATED;
+}
+
+/* The first section not yet finished: the furthest point a learner may open. */
+function nextOpenCase(){
+  for (const id of GATED_ORDER){
+    if (!COMPLETED_CASES.has(id)) return id;
+  }
+  return 10;
+}
+
+function caseUnlocked(caseId){
+  if (!gatingActive()) return true;
+  if (COMPLETED_CASES.has(caseId)) return true;
+  return caseId === nextOpenCase();
+}
+
+/* Reflect the locks on the tab bar. Disabled is what actually stops a click;
+   the class is only for styling. */
+function syncTabLocks(){
+  const gate = gatingActive();
+  Object.keys(TAB_CASE).forEach(tabId=>{
+    const el = document.getElementById(tabId);
+    if (!el) return;
+    const locked = gate && !caseUnlocked(TAB_CASE[tabId]);
+    el.disabled = locked;
+    el.classList.toggle("locked", locked);
+    if (locked) el.setAttribute("aria-disabled","true");
+    else el.removeAttribute("aria-disabled");
+  });
+  const hint = document.getElementById("gateHint");
+  if (hint){
+    const everything = GATED_ORDER.every(id=>COMPLETED_CASES.has(id));
+    hint.classList.toggle("hidden", !gate || everything);
+  }
+}
 document.querySelector(".tabs").addEventListener("keydown",(e)=>{
   if (!["ArrowRight","ArrowLeft","Home","End"].includes(e.key)) return;
   const visible = TAB_ORDER
     .map(id=>document.getElementById(id))
-    .filter(el => el && el.offsetParent !== null);
+    .filter(el => el && el.offsetParent !== null && !el.disabled);
   if (!visible.length) return;
   const idx = visible.indexOf(document.activeElement);
   if (idx === -1) return;
@@ -6014,6 +6158,9 @@ if (continueBtnEl){
     if (resultsEl.classList.contains("hidden")) return;
 
     if (ACTIVE_CASE === 11){
+      // The tutorial is practice and has no graded submission, so leaving it is
+      // what counts as finishing it. Without this the gate never opens past it.
+      markCaseCompleted(11);
       setActiveCase(1);
       window.scrollTo({top: 0, behavior: "smooth"});
       return;
@@ -6096,6 +6243,9 @@ function restoreSession(){
     LINK_CODE = st.linkCode || "";
     SITE_ACCOUNT = st.siteAccount || "";
     SITE_ACCOUNT_LABEL = st.siteAccountLabel || "";
+    // Re-derive from the account list rather than trusting the saved blob: a
+    // learner who edits localStorage must not be able to unlock the module.
+    SITE_ACCOUNT_UNGATED = !!(SITE_ACCOUNTS.find(a=>a.username === SITE_ACCOUNT) || {}).ungated;
     PARTICIPANT_ID = getParticipantId();
     PARTICIPANT_INFO = st.participantInfo || PARTICIPANT_INFO;
     CASE_LOG = Array.isArray(st.caseLog) ? st.caseLog : [];
@@ -6184,6 +6334,7 @@ function startModule(mode){
   );
   SITE_ACCOUNT = acct ? acct.username : "";
   SITE_ACCOUNT_LABEL = acct ? (acct.label || "") : "";
+  SITE_ACCOUNT_UNGATED = !!(acct && acct.ungated);
   PARTICIPANT_INFO = getParticipantInfo();
   LINK_CODE = computeLinkCode();
   PARTICIPANT_ID = getParticipantId();
